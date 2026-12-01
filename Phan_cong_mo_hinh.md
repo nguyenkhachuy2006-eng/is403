@@ -65,9 +65,16 @@ for price_t in eval_df['Price'].values:      # eval_df = train_val hoặc test, 
 
 ### Ridge Regression
 
-- Chuẩn hoá feature bằng `StandardScaler` (chỉ `fit` trên Train).
-- Chọn hệ số điều chuẩn `alpha` bằng **`TimeSeriesSplit`** trên `train_fit` (ví dụ thử `alpha` từ 0,01 đến 100 theo thang log).
+- Chuẩn hoá feature bằng `StandardScaler` đặt **bên trong `Pipeline`** để scaler chỉ `fit` trên phần dữ liệu huấn luyện của từng bước (không rò rỉ dữ liệu).
+- **Chọn hệ số điều chuẩn `alpha` trên Validation (không dùng Test):**
+  1. Quét `np.logspace(-6, 6, 200)` (200 giá trị, thang log).
+  2. Với mỗi `alpha`, `fit` `Pipeline(StandardScaler → Ridge)` trên `train_fit` (2.894 dòng), dự báo `train_val` (322 dòng), tính **MAE trên `train_val`**.
+  3. Chọn `alpha*` có MAE nhỏ nhất.
+  4. Refit với `alpha*` trên **toàn bộ Train** (3.216 dòng), rồi đánh giá Test **một lần**.
+- Kết quả hiện tại: `alpha* ≈ 965.9`, Validation MAE = 2.2682 USD, Test MAE = 2.6218 USD (ngang mức Naive 2.6236 USD, khác biệt không có ý nghĩa thống kê).
+- `TimeSeriesSplit(n_splits=5)` trên `train_fit` được dùng **để kiểm chứng** độ ổn định của lựa chọn (cũng chỉ về vùng `alpha` rất lớn), không tham gia quyết định.
 - Ridge xử lý được các feature tương quan cao như `Price, Open, High, Low`, nhưng vẫn nên bỏ một trong hai cột `Change_Pct` và `Return_1` (gần như trùng nhau).
+
 
 ### LightGBM
 
@@ -218,6 +225,9 @@ Vì `price_pred_i = Price + delta_pred_i` và tổng trọng số bằng 1, kế
 w_i = (1 / RMSE_i) / sum_j (1 / RMSE_j)
 ```
 
+> **Lưu ý về Stacking Linear Regression (đã sửa):** notebook `meta_model/Stacking_LinearRegression.ipynb` dùng Linear Regression làm meta-learner thay vì trọng số cố định. Tổ hợp mô hình được chọn bằng **MAE trên `train_val`** (fit trên `train_fit`), sau đó refit trên toàn bộ Train rồi mới đánh giá Test. Phiên bản trước quét 31 tổ hợp **trên chính tập Test** — đó là rò rỉ dữ liệu và đã được sửa. Chi tiết xem `README.md` mục 3 và 6.1.1.
+
+
 **Quy ước để làm Ensemble được:**
 
 - Mọi mô hình **huấn luyện trên `train_fit`** (90% đầu của Train) và dự đoán cho **`train_val`** (10% cuối của Train) và **Test**.
@@ -252,6 +262,7 @@ w_i = (1 / RMSE_i) / sum_j (1 / RMSE_j)
 ## 7. Các điểm cần cả nhóm chốt
 
 - [x] ~~Cách xử lý vấn đề ở mục 4~~ **Đã chốt:** học `nextPrice - Price`, cộng lại thành giá
+- [x] ~~Cách chọn siêu tham số~~ **Đã chốt:** chọn trên `train_val` (validation), Test chỉ dùng 1 lần để đánh giá cuối. Áp dụng cho Ridge (`alpha`) và Stacking (tổ hợp mô hình).
 - [ ] Ai phụ trách Weighted Average Ensemble
 - [ ] Cách tính trọng số Ensemble (đề xuất ở mục 5: tỉ lệ nghịch với RMSE trên `train_val`)
 - [ ] Có thêm chỉ báo kỹ thuật (RSI, MACD, MA, lợi suất trễ) vào feature hay không (xem `README.md`, mục 2.4)

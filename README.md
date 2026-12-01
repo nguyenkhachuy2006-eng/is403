@@ -93,7 +93,7 @@ Quy tắc đi kèm:
 
 - **Tập Test chỉ được dùng cho đánh giá cuối cùng.** Không dùng Test để chỉnh siêu tham số, chọn mô hình hay tính trọng số Ensemble.
 - **Mọi mô hình dùng chung cách chia trong Train:** 90% đầu là `train_fit` (để huấn luyện), 10% cuối là `train_val` (làm validation, 322 dòng từ 01/04/2022). Việc dùng chung giúp Weighted Average Ensemble tính trọng số công bằng trên `train_val`.
-- **Ridge, LightGBM:** chỉnh siêu tham số bằng **`TimeSeriesSplit`** (walk-forward) trên `train_fit`. Không dùng `KFold` thông thường.
+- **LightGBM:** chỉnh siêu tham số bằng **`TimeSeriesSplit`** (walk-forward) trên `train_fit`. Không dùng `KFold` thông thường.
 - **LSTNet, Transformer:** dùng `train_val` để theo dõi `val_loss` và EarlyStopping (không shuffle).
 - **ARIMA:** chọn bậc `(p, q)` bằng AIC trên `train_fit`.
 
@@ -102,6 +102,28 @@ i_val = int(len(train) * 0.90)
 train_fit = train.iloc[:i_val]   # 2.894 dòng, dùng để huấn luyện
 train_val = train.iloc[i_val:]   # 322 dòng (từ 01/04/2022), dùng làm validation
 ```
+
+### 3.1. Quy tắc chọn siêu tham số cho Ridge và Stacking (đã cập nhật)
+
+Hai mô hình này trước đây chọn tham số theo cách khác quy ước chung. Nay đã sửa để **chọn trên Validation, đánh giá trên Test**:
+
+- **Ridge Regression:** chọn `alpha` bằng **MAE trên `train_val`** (quét `np.logspace(-6, 6, 200)`), sau đó refit trên **toàn bộ Train** với đúng `alpha` đã chọn. `TimeSeriesSplit` chỉ dùng để kiểm chứng độ ổn định của lựa chọn, **không** tham gia quyết định.
+- **Stacking Ensemble:** chọn tổ hợp mô hình bằng **MAE trên `train_val`** (fit meta-model trên `train_fit`), sau đó refit trên **toàn bộ Train** rồi mới đánh giá Test **một lần**. Tuyệt đối không quét tổ hợp trên Test.
+
+> ⚠️ **Bài học đã rút ra:** Phiên bản trước của `meta_model/Stacking_LinearRegression.ipynb` quét 31 tổ hợp và chọn tổ hợp có MAE nhỏ nhất **trên chính tập Test** (cho ra "Ridge + Transformer", MAE 2.5995 USD). Đó là rò rỉ dữ liệu trong lựa chọn mô hình. Sau khi sửa (chọn trên `train_val`), tổ hợp tối ưu là **Ridge + LightGBM** với Test MAE = **2.9278 USD**, tức **kém hơn Naive** (2.6236 USD). Kết quả này đã được ghi nhận trung thực trong báo cáo.
+
+### 3.2. Bảng tổng hợp vai trò từng tập
+
+| Tập | Số dòng | Khoảng thời gian | Vai trò |
+|---|---|---|---|
+| `train_fit` | 2.894 | 04/10/2010 → 31/03/2022 | Huấn luyện; tinh chỉnh siêu tham số trong CV |
+| `train_val` | 322 | 01/04/2022 → 14/07/2023 | **Chọn siêu tham số / chọn tổ hợp mô hình / tính trọng số Ensemble** |
+| Full Train | 3.216 | 04/10/2010 → 14/07/2023 | Refit mô hình cuối với siêu tham số đã chọn |
+| Test | 804 | 17/07/2023 → 28/09/2026 | **Đánh giá cuối cùng, dùng đúng 1 lần** |
+
+> **Quy tắc vàng:** nếu một quyết định (chọn `alpha`, chọn tổ hợp Stacking, chọn trọng số) phụ thuộc vào dữ liệu, thì dữ liệu đó phải nằm trong Train — thường là `train_val`. Chỉ khi quyết định đã chốt xong mới được chạm vào Test.
+
+
 
 ---
 
@@ -218,6 +240,21 @@ def evaluate(y_true, y_pred, y_today):
 
 Mô hình nào muốn chứng minh hiệu quả thì cần **thấp hơn** mốc này.
 
+### 6.1a. Kết quả hiện tại của Ridge và Stacking (sau khi sửa quy trình chọn siêu tham số)
+
+Bảng dưới đây là kết quả **sau khi chuyển sang chọn tham số trên `train_val`**:
+
+| Mô hình | Tham số chọn trên `train_val` | Validation MAE | Test MAE | So với Naive |
+|---|---|---|---|---|
+| Ridge Regression | `alpha` = 965.883 (lưới `logspace(-6, 6, 200)`) | 2.2682 | **2.6218** | −0.0017 (không có ý nghĩa, $p = 0.81$) |
+| Stacking (LR meta) | tổ hợp **Ridge + LightGBM** | 2.0186 | **2.9278** | +0.3043 (**tệ hơn**, $p < 0.001$) |
+| Naive | – | 2.2695 | 2.6236 | mốc |
+
+**Đọc bảng:**
+- **Ridge** có cải thiện nhẹ so với phiên bản cũ (Test MAE 2.6547 → 2.6218) và về đúng mức ngang Naive. Đây là kết quả tích cực của việc chọn `alpha` trên Validation.
+- **Stacking** đạt Validation MAE rất tốt (2.0186, DirAcc 66.77%) nhưng sụp đổ trên Test (2.9278, DirAcc 48.01%). Nguyên nhân: `train_val` chỉ có 322 dòng trong một giai đoạn thị trường duy nhất. Đây là minh chứng cho giới hạn của holdout nhỏ trong dữ liệu tài chính.
+
+
 ### 6.2. Bài toán phân loại tăng/giảm
 
 Theo slide, đầu ra thứ hai là **xu hướng biến động tăng/giảm** của ngày kế tiếp:
@@ -249,17 +286,20 @@ np.random.seed(SEED)
 
 ## 8. Mẫu bảng kết quả (mọi thành viên điền theo đúng định dạng này)
 
-Kết quả trên **tập Test**, đơn vị USD (trừ MAPE, R², DirAcc):
+Kết quả trên **tập Test**, đơn vị USD (trừ MAPE, R², DirAcc). Các dòng đã có số là kết quả đã chạy và xác nhận:
 
 | Mô hình | Feature | Window | MAE | RMSE | MAPE (%) | R² | DirAcc (%) | Seed | Ghi chú |
 |---|---|---|---|---|---|---|---|---|---|
-| Naive | – | – | 2,62 | 3,84 | 1,14 | | | – | Baseline (delta = 0) |
-| ARIMA | Price | – | | | | | | – | `(p,1,q)` = ... |
-| Ridge | Cơ sở | – | | | | | | 42 | Target: delta |
-| LightGBM | Cơ sở | – | | | | | | 42 | Target: delta |
-| LSTNet | Cơ sở | 30 | | | | | | 42 | Target: delta |
-| Transformer | Cơ sở | 30 | | | | | | 42 | Target: delta |
-| Weighted Average Ensemble | – | – | | | | | | – | Trọng số từ `train_val` |
+| Naive | – | – | 2,62 | 3,84 | 1,14 | 0,9923 | 0,12 | – | Baseline (delta = 0) |
+| ARIMA | Price | – | 2,62 | 3,84 | 1,14 | 0,9923 | 53,98 | – | `(p,1,q)` = (0,1,0) + drift |
+| Ridge | Cơ sở | – | **2,62** | **3,85** | **1,14** | **0,9922** | **53,11** | 42 | Target: delta; `alpha` = 965.88 chọn trên `train_val` |
+| LightGBM | Cơ sở | – | 2,67 | 3,89 | 1,16 | 0,9921 | 51,24 | 42 | Target: delta |
+| LSTNet | Cơ sở | 30 | 2,79 | 4,03 | 1,21 | 0,9915 | 48,63 | 42 | Target: delta |
+| Transformer | Cơ sở | 30 | **2,62** | **3,84** | **1,14** | **0,9923** | **52,99** | 42, 77, 123 | Target: delta; ensemble 3 seed |
+| Stacking (LR meta) | – | – | **2,93** | **4,15** | **1,27** | **0,9910** | **48,01** | – | Tổ hợp **Ridge + LightGBM** chọn trên `train_val` |
+
+> **Đọc bảng:** Ridge và Stacking là hai mô hình đã được sửa lại theo quy trình "chọn trên Validation, đánh giá trên Test". Ridge về đúng mức ngang Naive (khác biệt không có ý nghĩa thống kê, $p = 0.81$); Stacking kém hơn Naive có ý nghĩa ($p < 0.001$). Chi tiết xem mục 6.1a.
+
 
 ---
 
@@ -287,6 +327,8 @@ jupyter
 - [ ] Mô hình học `delta = nextPrice - Price`, đã cộng lại thành giá trước khi tính metric
 - [ ] Có baseline Naive để so sánh
 - [ ] Dùng chung `train_fit` / `train_val`, trọng số Ensemble chỉ tính từ `train_val`
+- [ ] **Siêu tham số (alpha, tổ hợp Stacking, trọng số) chỉ được chọn trên `train_fit` + `train_val`**
+- [ ] **Test chỉ được dùng đúng 1 lần ở bước đánh giá cuối cùng — không quét tổ hợp / chỉnh tham số trên Test**
 - [ ] Metric tính trên giá gốc (USD), đã `inverse_transform`
 - [ ] Tập Test chỉ dùng cho đánh giá cuối cùng
 - [ ] Đã cố định seed và ghi lại siêu tham số

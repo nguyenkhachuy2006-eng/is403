@@ -100,6 +100,8 @@ def LSTNetModel(init, window, n_features):
     )(x_features)
     c = Dropout(init.dropout, name="dropout_cnn")(c)
 
+    #
+
     # --- GRU ---
     _, r = GRU(
         init.GRUUnits,
